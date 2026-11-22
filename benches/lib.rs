@@ -5,8 +5,12 @@ extern crate test;
 use rcu_cell::{RcuCell, RcuWeak};
 use test::Bencher;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
+
+// ---------------------------------------------------------------------------
+// Single-threaded benchmarks
+// ---------------------------------------------------------------------------
 
 #[bench]
 fn rcu_read(b: &mut Bencher) {
@@ -106,7 +110,13 @@ fn rcu_write(b: &mut Bencher) {
 // started and stopped by barriers, so the workers run at the same time.
 //
 // The reported ns/iter is the duration of one round, i.e. `OPS` calls per
-// worker, not a single call.
+// worker, not a single call. The number of writers is part of the name; the
+// readers are always `READERS`.
+//
+// The values are deliberately not reference counted by the benchmark itself: a
+// live counter would be a contended atomic on the writer path, and a value can
+// be dropped by a different writer than the one that created it. The leak
+// checks are in the unit tests, e.g. `test_concurrent_update_and_write`.
 // ---------------------------------------------------------------------------
 
 const READERS: usize = 8;
@@ -165,182 +175,49 @@ fn concurrent(
     });
 }
 
-#[bench]
-fn read_update_1(b: &mut Bencher) {
-    static LIVE: AtomicUsize = AtomicUsize::new(0);
+struct Foo(usize);
 
-    struct Foo(usize);
-
-    impl Foo {
-        fn new(v: usize) -> Self {
-            LIVE.fetch_add(1, Ordering::Relaxed);
-            Foo(v)
-        }
-    }
-
-    impl Drop for Foo {
-        fn drop(&mut self) {
-            LIVE.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
-
-    let cell = RcuCell::new(Foo::new(42));
+fn bench_update(b: &mut Bencher, writers: usize) {
+    let cell = RcuCell::new(Foo(0));
     concurrent(
         b,
-        1,
+        writers,
         READERS,
         || {
-            cell.update(|_| Some(Foo::new(0)));
+            cell.update(|_| Some(Foo(0)));
         },
         || {
             let v = cell.read().unwrap();
             test::black_box(v.0);
         },
     );
-    // every value created has been dropped except the one the cell owns
-    assert_eq!(LIVE.load(Ordering::Relaxed), 1);
-    drop(cell);
-    assert_eq!(LIVE.load(Ordering::Relaxed), 0);
 }
 
-#[bench]
-fn read_update_2(b: &mut Bencher) {
-    static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-    struct Foo(usize);
-
-    impl Foo {
-        fn new(v: usize) -> Self {
-            LIVE.fetch_add(1, Ordering::Relaxed);
-            Foo(v)
-        }
-    }
-
-    impl Drop for Foo {
-        fn drop(&mut self) {
-            LIVE.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
-
-    let cell = RcuCell::new(Foo::new(42));
+fn bench_write(b: &mut Bencher, writers: usize) {
+    let cell = RcuCell::new(Foo(0));
     concurrent(
         b,
-        2,
+        writers,
         READERS,
         || {
-            cell.update(|_| Some(Foo::new(0)));
+            cell.write(Foo(0));
         },
         || {
             let v = cell.read().unwrap();
             test::black_box(v.0);
         },
     );
-    assert_eq!(LIVE.load(Ordering::Relaxed), 1);
-    drop(cell);
-    assert_eq!(LIVE.load(Ordering::Relaxed), 0);
 }
 
-#[bench]
-fn read_write_1(b: &mut Bencher) {
-    static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-    struct Foo(usize);
-
-    impl Foo {
-        fn new(v: usize) -> Self {
-            LIVE.fetch_add(1, Ordering::Relaxed);
-            Foo(v)
-        }
-    }
-
-    impl Drop for Foo {
-        fn drop(&mut self) {
-            LIVE.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
-
-    let cell = RcuCell::new(Foo::new(42));
-    concurrent(
-        b,
-        1,
-        READERS,
-        || {
-            cell.write(Foo::new(0));
-        },
-        || {
-            let v = cell.read().unwrap();
-            test::black_box(v.0);
-        },
-    );
-    assert_eq!(LIVE.load(Ordering::Relaxed), 1);
-    drop(cell);
-    assert_eq!(LIVE.load(Ordering::Relaxed), 0);
-}
-
-#[bench]
-fn read_write_2(b: &mut Bencher) {
-    static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-    struct Foo(usize);
-
-    impl Foo {
-        fn new(v: usize) -> Self {
-            LIVE.fetch_add(1, Ordering::Relaxed);
-            Foo(v)
-        }
-    }
-
-    impl Drop for Foo {
-        fn drop(&mut self) {
-            LIVE.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
-
-    let cell = RcuCell::new(Foo::new(42));
-    concurrent(
-        b,
-        2,
-        READERS,
-        || {
-            cell.write(Foo::new(0));
-        },
-        || {
-            let v = cell.read().unwrap();
-            test::black_box(v.0);
-        },
-    );
-    assert_eq!(LIVE.load(Ordering::Relaxed), 1);
-    drop(cell);
-    assert_eq!(LIVE.load(Ordering::Relaxed), 0);
-}
-
-#[bench]
-fn arc_swap(b: &mut Bencher) {
+fn bench_arc_swap(b: &mut Bencher, writers: usize) {
     use arc_swap::ArcSwap;
-    static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-    struct Foo(usize);
-
-    impl Foo {
-        fn new(v: usize) -> Self {
-            LIVE.fetch_add(1, Ordering::Relaxed);
-            Foo(v)
-        }
-    }
-
-    impl Drop for Foo {
-        fn drop(&mut self) {
-            LIVE.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
-
-    let cell = ArcSwap::new(Arc::new(Foo::new(42)));
+    let cell = ArcSwap::new(Arc::new(Foo(0)));
     concurrent(
         b,
-        1,
+        writers,
         READERS,
         || {
-            cell.store(Arc::new(Foo::new(0)));
+            cell.store(Arc::new(Foo(0)));
         },
         // `load` is the weaker, borrowed comparison; `read` clones the `Arc`
         || {
@@ -348,48 +225,83 @@ fn arc_swap(b: &mut Bencher) {
             test::black_box(v.0);
         },
     );
-    assert_eq!(LIVE.load(Ordering::Relaxed), 1);
-    drop(cell);
-    assert_eq!(LIVE.load(Ordering::Relaxed), 0);
 }
 
-#[bench]
-fn rwlock_arc(b: &mut Bencher) {
+fn bench_rwlock(b: &mut Bencher, writers: usize) {
     use spin::RwLock;
-    static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-    struct Foo(usize);
-
-    impl Foo {
-        fn new(v: usize) -> Self {
-            LIVE.fetch_add(1, Ordering::Relaxed);
-            Foo(v)
-        }
-    }
-
-    impl Drop for Foo {
-        fn drop(&mut self) {
-            LIVE.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
-
-    let cell = RwLock::new(Arc::new(Foo::new(42)));
+    let cell = RwLock::new(Arc::new(Foo(0)));
     concurrent(
         b,
-        1,
+        writers,
         READERS,
         || {
-            *cell.write() = Arc::new(Foo::new(0));
+            *cell.write() = Arc::new(Foo(0));
         },
         || {
             let v: Arc<Foo> = cell.read().clone();
             test::black_box(v.0);
         },
     );
-    assert_eq!(LIVE.load(Ordering::Relaxed), 1);
-    drop(cell);
-    assert_eq!(LIVE.load(Ordering::Relaxed), 0);
 }
+
+#[bench]
+fn read_update_1(b: &mut Bencher) {
+    bench_update(b, 1)
+}
+
+#[bench]
+fn read_update_2(b: &mut Bencher) {
+    bench_update(b, 2)
+}
+
+#[bench]
+fn read_update_4(b: &mut Bencher) {
+    bench_update(b, 4)
+}
+
+#[bench]
+fn read_write_1(b: &mut Bencher) {
+    bench_write(b, 1)
+}
+
+#[bench]
+fn read_write_2(b: &mut Bencher) {
+    bench_write(b, 2)
+}
+
+#[bench]
+fn read_write_4(b: &mut Bencher) {
+    bench_write(b, 4)
+}
+
+#[bench]
+fn read_write_8(b: &mut Bencher) {
+    bench_write(b, 8)
+}
+
+#[bench]
+fn arc_swap_1(b: &mut Bencher) {
+    bench_arc_swap(b, 1)
+}
+
+#[bench]
+fn arc_swap_4(b: &mut Bencher) {
+    bench_arc_swap(b, 4)
+}
+
+#[bench]
+fn rwlock_arc_1(b: &mut Bencher) {
+    bench_rwlock(b, 1)
+}
+
+#[bench]
+fn rwlock_arc_4(b: &mut Bencher) {
+    bench_rwlock(b, 4)
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic dispatch
+// ---------------------------------------------------------------------------
 
 trait Val: Send + Sync {
     fn get(&self) -> usize;
@@ -462,12 +374,11 @@ fn rcu_dyn_compare_exchange(b: &mut Bencher) {
     });
 }
 
-#[bench]
-fn read_write_dyn(b: &mut Bencher) {
-    let cell: RcuCell<dyn Val> = RcuCell::from(new_val(42));
+fn bench_dyn_write(b: &mut Bencher, writers: usize) {
+    let cell: RcuCell<dyn Val> = RcuCell::from(new_val(0));
     concurrent(
         b,
-        1,
+        writers,
         READERS,
         || {
             cell.write(new_val(0));
@@ -477,5 +388,14 @@ fn read_write_dyn(b: &mut Bencher) {
             test::black_box(v.get());
         },
     );
-    assert!(cell.read().is_some());
+}
+
+#[bench]
+fn read_write_dyn_1(b: &mut Bencher) {
+    bench_dyn_write(b, 1)
+}
+
+#[bench]
+fn read_write_dyn_4(b: &mut Bencher) {
+    bench_dyn_write(b, 4)
 }
