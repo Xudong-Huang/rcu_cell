@@ -74,6 +74,12 @@ impl AtomicU128 {
         unsafe { AtomicU64::from_ptr(self.v.get().cast::<u64>().add(1)) }
     }
 
+    /// the low word, which holds the tagged address and the reference count
+    #[inline]
+    pub(super) fn low_word(&self) -> usize {
+        self.lo().load(Ordering::Relaxed) as usize
+    }
+
     #[inline]
     pub(super) fn load(&self, _order: Ordering) -> u128 {
         // a failed (or no-op) compare-exchange returns the current value

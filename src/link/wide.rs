@@ -64,6 +64,12 @@ mod split {
         unsafe { AtomicU64::from_ptr(v.as_ptr().cast::<u64>().add(1)) }
     }
 
+    /// the low word, which holds the tagged address and the reference count
+    #[inline]
+    pub(super) fn low_word(v: &AtomicU128) -> usize {
+        lo(v).load(Ordering::Relaxed) as usize
+    }
+
     #[inline]
     pub(super) fn load_hint(v: &AtomicU128) -> super::Pair {
         (
@@ -140,6 +146,26 @@ impl Storage {
                 u128_to_pair(self.wide.load_hint())
             }
         }
+    }
+
+    #[inline]
+    fn is_none(&self, thin: bool) -> bool {
+        // The address and its tag bits live in the low word, so a single 64-bit
+        // load is enough; it avoids a full 128-bit atomic load where the low word
+        // is reachable directly.
+        #[cfg(any(rcu_cell_cx16, rcu_cell_split_u128))]
+        {
+            if !thin {
+                #[cfg(rcu_cell_cx16)]
+                // SAFETY: `wide` is the initialized field when `thin` is false
+                let word = unsafe { self.wide.low_word() };
+                #[cfg(rcu_cell_split_u128)]
+                // SAFETY: as above
+                let word = unsafe { split::low_word(&self.wide) };
+                return word & !REFCOUNT_MASK == 0;
+            }
+        }
+        self.load(thin, Ordering::Relaxed).0 & !REFCOUNT_MASK == 0
     }
 
     #[inline]
@@ -457,7 +483,7 @@ impl<T: ?Sized> LinkWrapper<T> {
 
     #[inline]
     pub(crate) fn is_none(&self) -> bool {
-        self.load(Ordering::Relaxed).0 & !REFCOUNT_MASK == 0
+        self.storage.is_none(Self::IS_THIN)
     }
 
     #[inline]
