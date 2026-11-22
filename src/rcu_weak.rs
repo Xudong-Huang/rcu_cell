@@ -66,6 +66,9 @@ fn is_dangling<T: ?Sized>(ptr: *const T) -> bool {
 ///   (not under Miri). The binary then needs a cpu with `cmpxchg16b`.
 /// - Sized cells use a single `AtomicUsize` as the atomic, but in this wide mode the
 ///   cell is still 16 bytes, the size of the 128-bit atomic.
+/// - The `narrow` Cargo feature always uses the single-word fallback, so a sized
+///   cell is one word (8 bytes) and unsized writes must keep the pointer metadata
+///   of the first value.
 #[derive(Debug)]
 pub struct RcuWeak<T: ?Sized> {
     link: LinkWrapper<T>,

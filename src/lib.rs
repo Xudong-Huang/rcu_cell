@@ -825,18 +825,19 @@ mod test {
         assert!(c.take().is_none());
     }
 
-    // guards the forced-narrow CI rows: a stale build script must not silently
-    // test the wide link while claiming to test the fallback
+    // guards the narrow CI rows: a stale build script must not silently test the
+    // wide link while claiming to test the fallback
     #[test]
     #[allow(clippy::assertions_on_constants)]
     fn test_forced_narrow_is_active() {
         let forced =
             std::env::var("RCU_CELL_FORCE_NARROW").is_ok_and(|v| !v.is_empty() && v != "0");
-        if forced {
+        if forced || cfg!(feature = "narrow") {
             assert!(
                 !cfg!(rcu_cell_wide),
-                "RCU_CELL_FORCE_NARROW is set but the wide link was built"
+                "narrow was requested but the wide link was built"
             );
+            assert_eq!(core::mem::size_of::<RcuCell<u32>>(), 8);
         }
     }
 

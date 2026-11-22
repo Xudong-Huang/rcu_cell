@@ -13,6 +13,12 @@ license = "MIT"
 readme = "./README.md"
 exclude = [".gitignore", "benches/**"]
 
+[features]
+# use the single-word fallback even when a 128-bit atomic is available, so a
+# sized cell is one word (8 bytes) instead of 16; later unsized writes must then
+# keep the pointer metadata of the first value
+narrow = []
+
 [dev-dependencies]
 spin = "0.12"
 arc-swap = "1.7"

@@ -20,9 +20,10 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(rcu_cell_cx16)");
     println!("cargo:rustc-check-cfg=cfg(rcu_cell_split_u128)");
 
-    // `RCU_CELL_FORCE_NARROW=1` selects the narrow fallback even when a 128-bit atomic
-    // is available, so both implementations can be tested on the same machine
-    if force_narrow() {
+    // the `narrow` Cargo feature selects the single-word fallback for the final
+    // binary, and `RCU_CELL_FORCE_NARROW=1` does the same for the tests, so both
+    // implementations can be tested on the same machine
+    if narrow_feature() || force_narrow() {
         return;
     }
 
@@ -47,6 +48,11 @@ fn main() {
 
 fn force_narrow() -> bool {
     env::var("RCU_CELL_FORCE_NARROW").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+// Cargo sets `CARGO_FEATURE_<NAME>` for every enabled feature of this package
+fn narrow_feature() -> bool {
+    env::var_os("CARGO_FEATURE_NARROW").is_some()
 }
 
 // our own atomic is not usable under Miri

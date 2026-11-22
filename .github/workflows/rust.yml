@@ -27,6 +27,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run cargo clippy
         run: cargo clippy --tests -- -D warnings
+      - name: Run cargo clippy (narrow)
+        run: cargo clippy --tests --features narrow -- -D warnings
 
   test:
     name: test (${{ matrix.toolchain }}, ${{ matrix.link }} link)
@@ -50,6 +52,19 @@ jobs:
           toolchain: ${{ matrix.toolchain }}
       - name: Run tests
         run: cargo test --release
+
+  test-narrow-feature:
+    name: test (stable, narrow feature)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Run tests
+        run: cargo test --release --features narrow
 
   miri:
     name: miri (${{ matrix.link }} link)
