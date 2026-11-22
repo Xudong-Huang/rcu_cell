@@ -900,6 +900,48 @@ mod test {
     }
 
     #[test]
+    fn test_weak_with() {
+        let a = Arc::new(10);
+        let w: RcuWeak<u32> = RcuWeak::from(Arc::downgrade(&a));
+        assert_eq!(w.with(|v| v.map(|v| v.strong_count())), Some(1));
+
+        // the borrow is confined to the closure, but an owned weak can be handed out
+        let cloned = w.with(|v| v.cloned()).unwrap();
+        assert_eq!(Arc::weak_count(&a), 2);
+        drop(cloned);
+        assert_eq!(Arc::weak_count(&a), 1);
+
+        let empty: RcuWeak<u32> = RcuWeak::new();
+        assert!(empty.with(|v| v.is_none()));
+
+        // unlike `read`, `with` works on an empty unsized cell without metadata
+        let empty: RcuWeak<dyn Id> = RcuWeak::new();
+        assert!(empty.with(|v| v.is_none()));
+
+        let s: Arc<[u8]> = Arc::from(&[1u8, 2, 3][..]);
+        let w: RcuWeak<[u8]> = RcuWeak::from(Arc::downgrade(&s));
+        assert_eq!(w.with(|v| v.map(|v| v.strong_count())), Some(1));
+        // an owned unsized weak can be handed out too
+        assert_eq!(
+            w.with(|v| v.cloned()).unwrap().upgrade().map(|v| v.len()),
+            Some(3)
+        );
+    }
+
+    // a panic in the weak with closure must release the reader pin
+    #[test]
+    fn test_weak_with_panic_releases_pin() {
+        let a = Arc::new(1);
+        let w: RcuWeak<u32> = RcuWeak::from(Arc::downgrade(&a));
+        let r = catch_unwind(AssertUnwindSafe(|| w.with(|_| -> () { panic!("boom") })));
+        assert!(r.is_err());
+        // a leaked reader pin would make this write spin forever
+        let b = Arc::new(2);
+        assert!(w.write(Arc::downgrade(&b)).upgrade().is_some());
+        assert_eq!(w.upgrade().map(|v| *v), Some(2));
+    }
+
+    #[test]
     fn test_compare_exchange_err_none() {
         use Ordering::SeqCst;
         let c = RcuCell::new(1u32);

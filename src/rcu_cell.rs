@@ -3,7 +3,7 @@ use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
-use crate::link::{LinkWrapper, UnlockOnPanic};
+use crate::link::{LinkWrapper, ReleasePin, UnlockOnPanic};
 
 #[inline]
 fn ptr_to_arc<T: ?Sized>(ptr: Option<NonNull<T>>) -> Option<Arc<T>> {
@@ -116,18 +116,6 @@ impl<T> RcuCell<T> {
             Some(data) => Self::some(data),
             None => Self::none(),
         }
-    }
-}
-
-// releases the reader pin on drop, so a panic in `with` cannot leave a writer
-// spinning forever
-struct ReleasePin<'a, T: ?Sized> {
-    link: &'a LinkWrapper<T>,
-}
-
-impl<T: ?Sized> Drop for ReleasePin<'_, T> {
-    fn drop(&mut self) {
-        self.link.dec_ref();
     }
 }
 

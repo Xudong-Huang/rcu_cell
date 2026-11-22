@@ -3,7 +3,7 @@ use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
-use crate::link::{LinkWrapper, UnlockOnPanic};
+use crate::link::{LinkWrapper, ReleasePin, UnlockOnPanic};
 
 #[inline]
 fn ptr_to_weak<T: ?Sized>(ptr: Option<NonNull<T>>) -> Option<Weak<T>> {
@@ -263,14 +263,47 @@ impl<T: ?Sized> RcuWeak<T> {
         }
     }
 
+    /// read the inner `Weak` without cloning it, passing a borrowed reference
+    /// to `f`, or `None` if the cell is empty or holds a dangling weak (which
+    /// is stored as empty). While `f` runs, writers wait for this read-side
+    /// critical section, so keep it short.
+    ///
+    /// This avoids the refcount operations of [`read`](Self::read), which
+    /// returns an owned `Weak`. It also does not build a dangling `Weak`, so it
+    /// works on an empty unsized cell instead of panicking for missing
+    /// metadata.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rcu_cell::RcuWeak;
+    /// use std::sync::Arc;
+    ///
+    /// let a = Arc::new(10);
+    /// let cell: RcuWeak<u32> = RcuWeak::from(Arc::downgrade(&a));
+    /// assert_eq!(
+    ///     cell.with(|w| w.and_then(|w| w.upgrade())).as_deref(),
+    ///     Some(&10)
+    /// );
+    /// ```
+    #[inline]
+    pub fn with<R>(&self, f: impl FnOnce(Option<&Weak<T>>) -> R) -> R {
+        // `inc_ref`/`dec_ref` is the read-side critical section: the pointer is only
+        // borrowed, and a concurrent writer could drop the old `Weak` after swapping
+        // it out. The pin must last until `f` is done.
+        let ptr = self.link.inc_ref();
+        // release the pin even if `f` panics, otherwise later writers would spin
+        // forever
+        let _pin = ReleasePin { link: &self.link };
+        let v = ManuallyDrop::new(ptr_to_weak(ptr));
+        f(v.as_ref())
+    }
+
     /// read out the inner weak value
     #[inline]
     pub fn read(&self) -> Weak<T> {
-        let ptr = self.link.inc_ref();
-        let v = ManuallyDrop::new(ptr_to_weak(ptr));
-        let cloned = v.as_ref().cloned();
-        self.link.dec_ref();
-        cloned.unwrap_or_else(|| self.weak_from_link(None))
+        self.with(|v| v.cloned())
+            .unwrap_or_else(|| self.weak_from_link(None))
     }
 
     /// upgrade the inner weak value to an Arc value

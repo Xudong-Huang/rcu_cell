@@ -51,3 +51,15 @@ impl<T: ?Sized> Drop for UnlockOnPanic<'_, T> {
         self.link.unlock_update(self.ptr);
     }
 }
+
+/// Releases the reader pin when a read closure panics, so later writers don't
+/// spin forever.
+pub(crate) struct ReleasePin<'a, T: ?Sized> {
+    pub(crate) link: &'a LinkWrapper<T>,
+}
+
+impl<T: ?Sized> Drop for ReleasePin<'_, T> {
+    fn drop(&mut self) {
+        self.link.dec_ref();
+    }
+}

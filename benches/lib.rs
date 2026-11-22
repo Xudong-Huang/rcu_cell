@@ -2,7 +2,7 @@
 
 extern crate test;
 
-use rcu_cell::RcuCell;
+use rcu_cell::{RcuCell, RcuWeak};
 use test::Bencher;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,6 +24,34 @@ fn rcu_with(b: &mut Bencher) {
         rcu_cell.with(|v| {
             test::black_box(&**v.unwrap());
         });
+    });
+}
+
+#[bench]
+fn rcu_weak_read(b: &mut Bencher) {
+    let a = Arc::new(10u32);
+    let w: RcuWeak<u32> = RcuWeak::from(Arc::downgrade(&a));
+    b.iter(|| {
+        let v = w.read();
+        test::black_box(v.strong_count());
+    });
+}
+
+#[bench]
+fn rcu_weak_with(b: &mut Bencher) {
+    let a = Arc::new(10u32);
+    let w: RcuWeak<u32> = RcuWeak::from(Arc::downgrade(&a));
+    b.iter(|| {
+        w.with(|v| test::black_box(v.unwrap().strong_count()));
+    });
+}
+
+#[bench]
+fn rcu_weak_upgrade(b: &mut Bencher) {
+    let a = Arc::new(10u32);
+    let w: RcuWeak<u32> = RcuWeak::from(Arc::downgrade(&a));
+    b.iter(|| {
+        test::black_box(w.upgrade());
     });
 }
 
