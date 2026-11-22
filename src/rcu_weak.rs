@@ -291,6 +291,11 @@ impl<T: ?Sized> RcuWeak<T> {
     /// ```
     #[inline]
     pub fn with<R>(&self, f: impl FnOnce(Option<&Weak<T>>) -> R) -> R {
+        // an empty cell has nothing to pin: a single load is a valid snapshot,
+        // and returning `None` is the result the pin would produce
+        if self.link.is_none() {
+            return f(None);
+        }
         // `inc_ref`/`dec_ref` is the read-side critical section: the pointer is only
         // borrowed, and a concurrent writer could drop the old `Weak` after swapping
         // it out. The pin must last until `f` is done.
@@ -312,6 +317,11 @@ impl<T: ?Sized> RcuWeak<T> {
     /// upgrade the inner weak value to an Arc value
     #[inline]
     pub fn upgrade(&self) -> Option<Arc<T>> {
+        // an empty cell (or a dangling weak, which is stored as empty) has
+        // nothing to upgrade, so skip the pin
+        if self.link.is_none() {
+            return None;
+        }
         let ptr = self.link.inc_ref();
         let v = ManuallyDrop::new(ptr_to_weak(ptr));
         let cloned = v.as_ref().and_then(Weak::upgrade);

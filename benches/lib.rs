@@ -28,6 +28,20 @@ fn rcu_with(b: &mut Bencher) {
 }
 
 #[bench]
+fn rcu_read_empty(b: &mut Bencher) {
+    let rcu_cell = RcuCell::<u32>::none();
+    b.iter(|| test::black_box(rcu_cell.read()));
+}
+
+#[bench]
+fn rcu_with_empty(b: &mut Bencher) {
+    let rcu_cell = RcuCell::<u32>::none();
+    b.iter(|| {
+        rcu_cell.with(|v| test::black_box(v.is_none()));
+    });
+}
+
+#[bench]
 fn rcu_weak_read(b: &mut Bencher) {
     let a = Arc::new(10u32);
     let w: RcuWeak<u32> = RcuWeak::from(Arc::downgrade(&a));
@@ -52,6 +66,20 @@ fn rcu_weak_upgrade(b: &mut Bencher) {
     let w: RcuWeak<u32> = RcuWeak::from(Arc::downgrade(&a));
     b.iter(|| {
         test::black_box(w.upgrade());
+    });
+}
+
+#[bench]
+fn rcu_weak_upgrade_empty(b: &mut Bencher) {
+    let w: RcuWeak<u32> = RcuWeak::new();
+    b.iter(|| test::black_box(w.upgrade()));
+}
+
+#[bench]
+fn rcu_weak_with_empty(b: &mut Bencher) {
+    let w: RcuWeak<u32> = RcuWeak::new();
+    b.iter(|| {
+        w.with(|v| test::black_box(v.is_none()));
     });
 }
 

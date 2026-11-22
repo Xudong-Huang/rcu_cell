@@ -300,6 +300,11 @@ impl<T: ?Sized> RcuCell<T> {
     /// ```
     #[inline]
     pub fn with<R>(&self, f: impl FnOnce(Option<&Arc<T>>) -> R) -> R {
+        // an empty cell has nothing to pin: a single load is a valid snapshot,
+        // and returning `None` is the result the pin would produce
+        if self.link.is_none() {
+            return f(None);
+        }
         // `inc_ref`/`dec_ref` is the read-side critical section: the pointer is only
         // borrowed, and a concurrent writer could drop the old `Arc` after swapping it
         // out. The pin must last until `f` is done.
