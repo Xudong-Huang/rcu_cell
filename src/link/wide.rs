@@ -116,7 +116,15 @@ impl Storage {
             if thin {
                 (self.thin.fetch_add(1, order), 0)
             } else {
-                u128_to_pair(self.wide.fetch_add(1, order))
+                // the reference count is a small value in the low word, so a
+                // 64-bit locked add is enough when the atomic supports one; the
+                // 128-bit compare-exchange loop is only needed for values that
+                // also change the metadata
+                #[cfg(rcu_cell_cx16)]
+                let old = self.wide.fetch_add_low(1, order);
+                #[cfg(not(rcu_cell_cx16))]
+                let old = self.wide.fetch_add(1, order);
+                u128_to_pair(old)
             }
         }
     }
@@ -127,6 +135,9 @@ impl Storage {
             if thin {
                 self.thin.fetch_sub(1, order);
             } else {
+                #[cfg(rcu_cell_cx16)]
+                self.wide.fetch_sub_low(1, order);
+                #[cfg(not(rcu_cell_cx16))]
                 self.wide.fetch_sub(1, order);
             }
         }
@@ -260,6 +271,36 @@ impl<T: ?Sized> LinkWrapper<T> {
         }
     }
 
+    // the current pair for a compare-exchange, or the pair to return if the
+    // address does not match `old_word`
+    #[inline]
+    fn cas_current(&self, old_word: usize, failure: Ordering) -> Result<Pair, Pair> {
+        // On the cx16 link a `load` is a locked 128-bit compare-exchange, but the
+        // address check only needs a hint: two plain loads, which may be torn
+        // because they are read at different moments. A pointer is never built
+        // from the hint: the compare-exchange that follows validates the whole
+        // pair, so a torn hint only costs a retry, and a mismatch is confirmed
+        // by the ordered load below.
+        #[cfg(rcu_cell_cx16)]
+        {
+            let hint = self.load_hint();
+            if hint.0 & !REFCOUNT_MASK == old_word {
+                return Ok(hint);
+            }
+        }
+        // Only the address identifies the value, the metadata follows it. Load
+        // with the caller's failure ordering: this value is returned when the
+        // address does not match, and the caller relies on this load to order
+        // its subsequent reads. The narrow link gets the same ordering from the
+        // failed compare-exchange.
+        let cur = self.load(failure);
+        if cur.0 & !REFCOUNT_MASK == old_word {
+            Ok(cur)
+        } else {
+            Err(cur)
+        }
+    }
+
     pub(crate) unsafe fn compare_exchange(
         &self,
         current: Option<NonNull<T>>,
@@ -272,25 +313,22 @@ impl<T: ?Sized> LinkWrapper<T> {
 
         let backoff = crossbeam_utils::Backoff::new();
         loop {
-            // Only the address identifies the value, the metadata follows it.
-            // Load with the caller's failure ordering: this value is returned
-            // when the address does not match, and the caller relies on this
-            // load to order its subsequent reads. The narrow link gets the
-            // same ordering from the failed compare-exchange.
-            let (cur_word, cur_meta) = self.load(failure);
-            if cur_word & !REFCOUNT_MASK != old_word {
-                return Err(Self::word_to_ptr((cur_word, cur_meta)));
-            }
+            let cur = match self.cas_current(old_word, failure) {
+                Ok(cur) => cur,
+                Err(cur) => return Err(Self::word_to_ptr(cur)),
+            };
             // a null target keeps the metadata
-            let new_meta = if new_addr == 0 { cur_meta } else { new_meta };
+            let new_meta = if new_addr == 0 { cur.1 } else { new_meta };
             let new = (new_addr << LEADING_BITS, new_meta);
-            match self.cas((old_word, cur_meta), new, success, failure) {
+            match self.cas((old_word, cur.1), new, success, failure) {
                 Ok(_) => {
+                    // the compare-exchange accepted this pair, so `cur.1` is the
+                    // metadata that was stored with `old_word`
                     // the caller drops the old value, so order that drop after the
                     // release store that published it even if `success` is weaker
                     // than `Acquire`
                     core::sync::atomic::fence(Ordering::Acquire);
-                    return Ok(Self::word_to_ptr((old_word, cur_meta)));
+                    return Ok(Self::word_to_ptr((old_word, cur.1)));
                 }
                 Err(_) => backoff.spin(),
             }
