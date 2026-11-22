@@ -18,6 +18,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(rcu_cell_wide)");
     println!("cargo:rustc-check-cfg=cfg(rcu_cell_atomic_u128)");
     println!("cargo:rustc-check-cfg=cfg(rcu_cell_cx16)");
+    println!("cargo:rustc-check-cfg=cfg(rcu_cell_split_u128)");
 
     // `RCU_CELL_FORCE_NARROW=1` selects the narrow fallback even when a 128-bit atomic
     // is available, so both implementations can be tested on the same machine
@@ -30,6 +31,14 @@ fn main() {
     if has_atomic_u128() {
         println!("cargo:rustc-cfg=rcu_cell_atomic_u128");
         println!("cargo:rustc-cfg=rcu_cell_wide");
+        // on x86_64 the halves of the core `AtomicU128` are updated with locked
+        // 64-bit instructions, like our own `cmpxchg16b` atomic. Miri rejects
+        // mixed-size atomic accesses, so it keeps the plain 128-bit operations.
+        if env::var_os("CARGO_CFG_MIRI").is_none()
+            && env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "x86_64")
+        {
+            println!("cargo:rustc-cfg=rcu_cell_split_u128");
+        }
     } else if has_cx16() {
         println!("cargo:rustc-cfg=rcu_cell_cx16");
         println!("cargo:rustc-cfg=rcu_cell_wide");

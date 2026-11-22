@@ -32,6 +32,59 @@ fn u128_to_pair(v: u128) -> Pair {
     (v as usize, (v >> 64) as usize)
 }
 
+// 64-bit operations on the two halves of the core `AtomicU128`.
+//
+// The same reasoning as `link::atomic128`: the reference count is a small value
+// in the low word, so a locked 64-bit add on that word is equivalent to a 128-bit
+// compare-exchange loop and does not take the line for concurrent readers, and
+// the metadata word cannot change while the count is held. A `load_hint` may be
+// torn, which is fine for a compare-exchange guess.
+//
+// Mixing 64-bit and 128-bit atomic accesses to the same bytes is not guaranteed by
+// the Rust memory model; it is by x86, where a locked instruction excludes any
+// other access to the cache line. `build.rs` sets this cfg only on x86_64 and not
+// under Miri, so the generic path below is used everywhere else.
+#[cfg(rcu_cell_split_u128)]
+mod split {
+    use super::AtomicU128;
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    #[inline]
+    fn lo(v: &AtomicU128) -> &AtomicU64 {
+        // SAFETY: `AtomicU128` is 16-byte aligned, so both halves are aligned
+        // `u64`s, and the pointer is valid for the life of the `AtomicU128`
+        unsafe { AtomicU64::from_ptr(v.as_ptr().cast::<u64>()) }
+    }
+
+    #[inline]
+    fn hi(v: &AtomicU128) -> &AtomicU64 {
+        // SAFETY: as in `lo`, one word further in
+        unsafe { AtomicU64::from_ptr(v.as_ptr().cast::<u64>().add(1)) }
+    }
+
+    #[inline]
+    pub(super) fn load_hint(v: &AtomicU128) -> super::Pair {
+        (
+            lo(v).load(Ordering::Relaxed) as usize,
+            hi(v).load(Ordering::Relaxed) as usize,
+        )
+    }
+
+    #[inline]
+    pub(super) fn fetch_add(v: &AtomicU128, order: Ordering) -> super::Pair {
+        let old_lo = lo(v).fetch_add(1, order);
+        // the add published a count of at least one, so no compare-exchange that
+        // writes a new metadata can succeed before the matching `fetch_sub`
+        let old_hi = hi(v).load(Ordering::Relaxed);
+        (old_lo as usize, old_hi as usize)
+    }
+
+    #[inline]
+    pub(super) fn fetch_sub(v: &AtomicU128, order: Ordering) {
+        lo(v).fetch_sub(1, order);
+    }
+}
+
 // sized `T` only touches the `thin` field and unsized `T` only touches the `wide` one.
 // Every method takes `thin`, which must always be the `IS_THIN` of the owning link, so
 // the field that is accessed is the one that was initialized.
@@ -68,6 +121,13 @@ impl Storage {
     // the initial guess of a CAS loop, it may be torn since the CAS validates it
     #[inline]
     fn load_hint(&self, thin: bool) -> Pair {
+        #[cfg(rcu_cell_split_u128)]
+        {
+            if !thin {
+                // SAFETY: `wide` is the initialized field when `thin` is false
+                return unsafe { split::load_hint(&self.wide) };
+            }
+        }
         #[cfg(rcu_cell_atomic_u128)]
         return self.load(thin, Ordering::Relaxed);
         #[cfg(not(rcu_cell_atomic_u128))]
@@ -121,10 +181,12 @@ impl Storage {
                 // 128-bit compare-exchange loop is only needed for values that
                 // also change the metadata
                 #[cfg(rcu_cell_cx16)]
-                let old = self.wide.fetch_add_low(1, order);
-                #[cfg(not(rcu_cell_cx16))]
-                let old = self.wide.fetch_add(1, order);
-                u128_to_pair(old)
+                let old = u128_to_pair(self.wide.fetch_add_low(1, order));
+                #[cfg(rcu_cell_split_u128)]
+                let old = split::fetch_add(&self.wide, order);
+                #[cfg(not(any(rcu_cell_cx16, rcu_cell_split_u128)))]
+                let old = u128_to_pair(self.wide.fetch_add(1, order));
+                old
             }
         }
     }
@@ -137,7 +199,9 @@ impl Storage {
             } else {
                 #[cfg(rcu_cell_cx16)]
                 self.wide.fetch_sub_low(1, order);
-                #[cfg(not(rcu_cell_cx16))]
+                #[cfg(rcu_cell_split_u128)]
+                split::fetch_sub(&self.wide, order);
+                #[cfg(not(any(rcu_cell_cx16, rcu_cell_split_u128)))]
                 self.wide.fetch_sub(1, order);
             }
         }
@@ -275,13 +339,13 @@ impl<T: ?Sized> LinkWrapper<T> {
     // address does not match `old_word`
     #[inline]
     fn cas_current(&self, old_word: usize, failure: Ordering) -> Result<Pair, Pair> {
-        // On the cx16 link a `load` is a locked 128-bit compare-exchange, but the
-        // address check only needs a hint: two plain loads, which may be torn
-        // because they are read at different moments. A pointer is never built
-        // from the hint: the compare-exchange that follows validates the whole
-        // pair, so a torn hint only costs a retry, and a mismatch is confirmed
-        // by the ordered load below.
-        #[cfg(rcu_cell_cx16)]
+        // On the 128-bit links a `load` is a locked compare-exchange (a plain
+        // 64-bit load on the split one), but the address check only needs a hint:
+        // two plain loads, which may be torn because they are read at different
+        // moments. A pointer is never built from the hint: the compare-exchange
+        // that follows validates the whole pair, so a torn hint only costs a
+        // retry, and a mismatch is confirmed by the ordered load below.
+        #[cfg(any(rcu_cell_cx16, rcu_cell_split_u128))]
         {
             let hint = self.load_hint();
             if hint.0 & !REFCOUNT_MASK == old_word {
