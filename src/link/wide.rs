@@ -10,7 +10,9 @@ use core::sync::atomic::AtomicU128;
 #[cfg(rcu_cell_cx16)]
 use super::atomic128::AtomicU128;
 
-use super::{HIGHER_MASK, LEADING_BITS, LOWER_MASK, REFCOUNT_MASK, UPDATE_MASK, UPDATE_REF_MASK};
+use super::{
+    Backoff, HIGHER_MASK, LEADING_BITS, LOWER_MASK, REFCOUNT_MASK, UPDATE_MASK, UPDATE_REF_MASK,
+};
 
 /// the content of the link: the tagged address word and the pointer metadata word
 /// (the vtable or the length of an unsized `T` plus one, 0 means it is not set
@@ -375,7 +377,7 @@ impl<T: ?Sized> LinkWrapper<T> {
         let (new_addr, new_meta) = Self::split(new);
         let old_word = Self::split(current).0 << LEADING_BITS;
 
-        let backoff = crossbeam_utils::Backoff::new();
+        let backoff = Backoff::new();
         loop {
             let cur = match self.cas_current(old_word, failure) {
                 Ok(cur) => cur,
@@ -407,7 +409,7 @@ impl<T: ?Sized> LinkWrapper<T> {
         let new_word = addr << LEADING_BITS;
         let mut cur = self.load_hint();
 
-        let backoff = crossbeam_utils::Backoff::new();
+        let backoff = Backoff::new();
         // wait all reader release
         loop {
             let old = (cur.0 & !REFCOUNT_MASK, cur.1);
@@ -435,7 +437,7 @@ impl<T: ?Sized> LinkWrapper<T> {
         let new_word = addr << LEADING_BITS;
         let mut cur = self.load_hint();
 
-        let backoff = crossbeam_utils::Backoff::new();
+        let backoff = Backoff::new();
         // wait all reader release
         loop {
             let old = (cur.0 & !UPDATE_REF_MASK | UPDATE_MASK, cur.1);
@@ -484,7 +486,7 @@ impl<T: ?Sized> LinkWrapper<T> {
 
         let mut cur = self.load_hint();
 
-        let backoff = crossbeam_utils::Backoff::new();
+        let backoff = Backoff::new();
         loop {
             let old = (cur.0 & !UPDATE_MASK, cur.1); // clear the update flag
             let new = (cur.0 | UPDATE_MASK, cur.1); // set the update flag

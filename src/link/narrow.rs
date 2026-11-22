@@ -4,7 +4,9 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{HIGHER_MASK, LEADING_BITS, LOWER_MASK, REFCOUNT_MASK, UPDATE_MASK, UPDATE_REF_MASK};
+use super::{
+    Backoff, HIGHER_MASK, LEADING_BITS, LOWER_MASK, REFCOUNT_MASK, UPDATE_MASK, UPDATE_REF_MASK,
+};
 
 #[inline]
 fn ptr_to_addr<T: ?Sized>(ptr: *const T) -> usize {
@@ -158,7 +160,7 @@ impl<T: ?Sized> LinkWrapper<T> {
         let old_addr = Self::opt_addr(current);
         let old = old_addr << LEADING_BITS;
 
-        let backoff = crossbeam_utils::Backoff::new();
+        let backoff = Backoff::new();
         loop {
             match self.ptr().compare_exchange(old, new, success, failure) {
                 Ok(_addr) => {
@@ -191,7 +193,7 @@ impl<T: ?Sized> LinkWrapper<T> {
         let new = addr << LEADING_BITS;
         let mut old = self.ptr().load(Relaxed) & !REFCOUNT_MASK;
 
-        let backoff = crossbeam_utils::Backoff::new();
+        let backoff = Backoff::new();
         // wait all reader release
         while let Err(addr) = self.ptr().compare_exchange_weak(old, new, Release, Relaxed) {
             old = addr & !REFCOUNT_MASK;
@@ -212,7 +214,7 @@ impl<T: ?Sized> LinkWrapper<T> {
         let new = addr << LEADING_BITS;
         let mut old = self.ptr().load(Relaxed) & !UPDATE_REF_MASK | UPDATE_MASK;
 
-        let backoff = crossbeam_utils::Backoff::new();
+        let backoff = Backoff::new();
         // wait all reader release
         while let Err(addr) = self.ptr().compare_exchange_weak(old, new, Release, Relaxed) {
             old = addr & !UPDATE_REF_MASK | UPDATE_MASK;
@@ -258,7 +260,7 @@ impl<T: ?Sized> LinkWrapper<T> {
 
         let mut cur = self.ptr().load(Relaxed);
 
-        let backoff = crossbeam_utils::Backoff::new();
+        let backoff = Backoff::new();
         let old = loop {
             let old = cur & !UPDATE_MASK; // clear the update flag
             let new = cur | UPDATE_MASK; // set the update flag

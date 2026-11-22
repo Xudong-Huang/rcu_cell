@@ -13,9 +13,6 @@ license = "MIT"
 readme = "./README.md"
 exclude = [".gitignore", "benches/**"]
 
-[dependencies]
-crossbeam-utils = "0.8.20"
-
 [dev-dependencies]
 spin = "0.12"
 arc-swap = "1.7"
