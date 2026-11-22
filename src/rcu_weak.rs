@@ -242,13 +242,8 @@ impl<T: ?Sized> RcuWeak<T> {
             (!is_dangling(ptr)).then(|| unsafe { NonNull::new_unchecked(ptr as *mut T) })
         };
 
-        // a dangling `new` clears the cell, so it is stored as an empty link
-        let ptr = Weak::as_ptr(&new);
-        let dangling = is_dangling(ptr);
-        if !dangling {
-            self.link.check_meta(ptr);
-        }
-        // the caller's weak ref moves into the raw pointer; a failed exchange
+        // a dangling `new` clears the cell, so it is stored as an empty link.
+        // The caller's weak ref moves into the raw pointer; a failed exchange
         // turns it back into a `Weak` and hands it back
         let new_ptr = self.weak_to_ptr(new);
 
