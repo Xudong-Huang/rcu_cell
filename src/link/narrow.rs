@@ -104,6 +104,16 @@ impl<T: ?Sized> LinkWrapper<T> {
         // metadata may be 0 (an empty slice). `wrapping_add` is fine: only usize::MAX wraps
         // to 0, which a vtable address or slice length can never be. Read back with `checked_sub(1)`.
         let meta = Self::meta_of(ptr).wrapping_add(1);
+        // the first value sets the metadata and it never changes, so in the common
+        // case a plain load suffices; only the first write needs the compare-exchange
+        let cur = self.meta().load(Ordering::Acquire);
+        if cur != 0 {
+            assert!(
+                cur == meta,
+                "the pointer metadata must be the same as the one the cell was created with"
+            );
+            return;
+        }
         let cur = match self
             .meta()
             .compare_exchange(0, meta, Ordering::AcqRel, Ordering::Acquire)
