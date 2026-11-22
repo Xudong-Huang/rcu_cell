@@ -18,6 +18,16 @@ fn rcu_read(b: &mut Bencher) {
 }
 
 #[bench]
+fn rcu_with(b: &mut Bencher) {
+    let rcu_cell = RcuCell::new(10);
+    b.iter(|| {
+        rcu_cell.with(|v| {
+            test::black_box(&**v.unwrap());
+        });
+    });
+}
+
+#[bench]
 fn rcu_write(b: &mut Bencher) {
     let rcu_cell = RcuCell::new(0);
     let mut i = 0;
@@ -305,6 +315,17 @@ fn rcu_dyn_read(b: &mut Bencher) {
     b.iter(|| {
         let v = rcu_cell.read().unwrap();
         test::black_box(v.get());
+    });
+}
+
+#[bench]
+fn rcu_dyn_with(b: &mut Bencher) {
+    let a = new_val(10);
+    let rcu_cell: RcuCell<dyn Val> = RcuCell::from(a);
+    b.iter(|| {
+        rcu_cell.with(|v| {
+            test::black_box(v.unwrap().get());
+        });
     });
 }
 

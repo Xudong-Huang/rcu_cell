@@ -171,6 +171,36 @@ mod test {
     }
 
     #[test]
+    fn test_with() {
+        let t = RcuCell::new(10);
+        assert_eq!(t.with(|v| v.map(|v| **v)), Some(10));
+
+        // the borrow is confined to the closure, but an owned clone can be handed out
+        let cloned = t.with(|v| v.cloned());
+        assert_eq!(cloned.map(|v| *v), Some(10));
+
+        let empty = RcuCell::<u32>::none();
+        assert!(empty.with(|v| v.is_none()));
+
+        let s: RcuCell<[u8]> = RcuCell::from(Arc::<[u8]>::from(&[1u8, 2, 3][..]));
+        assert_eq!(s.with(|v| v.map(|v| v.len())), Some(3));
+        // an empty unsized cell has no reference to lend
+        let empty: RcuCell<[u8]> = RcuCell::none();
+        assert!(empty.with(|v| v.is_none()));
+    }
+
+    // a panic in the with closure must release the reader pin
+    #[test]
+    fn test_with_panic_releases_pin() {
+        let c = RcuCell::new(1);
+        let r = catch_unwind(AssertUnwindSafe(|| c.with(|_| -> () { panic!("boom") })));
+        assert!(r.is_err());
+        // a leaked reader pin would make this write spin forever
+        assert_eq!(c.write(2).map(|v| *v), Some(1));
+        assert_eq!(c.with(|v| v.map(|v| **v)), Some(2));
+    }
+
+    #[test]
     fn test_arc_eq() {
         let t = RcuCell::new(10);
         let v = t.read().unwrap();

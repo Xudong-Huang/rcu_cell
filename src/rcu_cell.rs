@@ -119,6 +119,18 @@ impl<T> RcuCell<T> {
     }
 }
 
+// releases the reader pin on drop, so a panic in `with` cannot leave a writer
+// spinning forever
+struct ReleasePin<'a, T: ?Sized> {
+    link: &'a LinkWrapper<T>,
+}
+
+impl<T: ?Sized> Drop for ReleasePin<'_, T> {
+    fn drop(&mut self) {
+        self.link.dec_ref();
+    }
+}
+
 impl<T: ?Sized> RcuCell<T> {
     /// create an empty rcu cell instance
     #[inline]
@@ -280,17 +292,38 @@ impl<T: ?Sized> RcuCell<T> {
         }
     }
 
+    /// read the inner `Arc` without cloning it, passing a borrowed reference to
+    /// `f`, or `None` if the cell is empty. While `f` runs, writers wait for
+    /// this read-side critical section, so keep it short.
+    ///
+    /// This avoids the refcount operations of [`read`](Self::read), which
+    /// returns an owned `Arc`; `read` is `with(|v| v.cloned())`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rcu_cell::RcuCell;
+    ///
+    /// let cell = RcuCell::new(10);
+    /// assert_eq!(cell.with(|v| v.map(|v| **v)), Some(10));
+    /// ```
+    #[inline]
+    pub fn with<R>(&self, f: impl FnOnce(Option<&Arc<T>>) -> R) -> R {
+        // `inc_ref`/`dec_ref` is the read-side critical section: the pointer is only
+        // borrowed, and a concurrent writer could drop the old `Arc` after swapping it
+        // out. The pin must last until `f` is done.
+        let ptr = self.link.inc_ref();
+        // release the pin even if `f` panics, otherwise later writers would spin
+        // forever
+        let _pin = ReleasePin { link: &self.link };
+        let v = ManuallyDrop::new(ptr_to_arc(ptr));
+        f(v.as_ref())
+    }
+
     /// read out the inner Arc value
     #[inline]
     pub fn read(&self) -> Option<Arc<T>> {
-        // `inc_ref`/`dec_ref` is the read-side critical section: the pointer is only
-        // borrowed, and a concurrent writer could drop the old `Arc` after swapping it
-        // out. The clone must stay inside so the writer waits for it to finish.
-        let ptr = self.link.inc_ref();
-        let v = ManuallyDrop::new(ptr_to_arc(ptr));
-        let cloned = v.as_ref().cloned();
-        self.link.dec_ref();
-        cloned
+        self.with(|v| v.cloned())
     }
 
     /// read inner ptr and check if it is the same as the given Arc
