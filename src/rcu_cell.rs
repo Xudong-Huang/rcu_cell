@@ -255,31 +255,97 @@ impl<T: ?Sized> RcuCell<T> {
         success: Ordering,
         failure: Ordering,
     ) -> Result<Option<Arc<T>>, Option<Arc<T>>> {
-        // The caller hands its ref over before the pointer is published: once the
-        // link holds it, a concurrent writer may swap it out and drop it, and that
-        // is fine because the cell owns that ref. If the exchange fails, the ref
-        // is taken back and dropped.
+        // a reference to an Arc is never null, so the address is a valid non-null pointer
+        let current = current.map(|data| NonNull::from(&**data));
+        self.compare_exchange_inner(current, new, success, failure)
+    }
+
+    /// Stores the optional `Arc` `new` into the RcuCell if the cell currently
+    /// holds `current`, compared by the address of the target (the null pointer
+    /// stands for an empty cell).
+    ///
+    /// `current` may be passed as a plain `&T` (e.g. `&self`), which coerces to
+    /// `*const T`, so comparing a live value does not need an `Arc` handle.
+    ///
+    /// `new` is taken by value, so the caller's ref is moved into the cell
+    /// without a refcount change.
+    ///
+    /// On success the previous value is returned as an owned `Arc` (an empty
+    /// cell is `None`), so the caller drops it instead of the cell.
+    ///
+    /// On failure the cell is left untouched and `new` is returned back, so the
+    /// caller can reuse it for another attempt. `Err(None)` means the caller
+    /// passed `None` as `new`.
+    ///
+    /// This method takes two `Ordering` arguments to describe the memory
+    /// ordering of this operation. `success` describes the required ordering for the
+    /// read-modify-write operation that takes place if the comparison with `current` succeeds.
+    /// `failure` describes the required ordering for the load operation that takes place when
+    /// the comparison fails. Using `Acquire` as success ordering makes the store part
+    /// of this operation `Relaxed`, and using `Release` makes the successful load
+    /// `Relaxed`. The failure ordering can only be `SeqCst`, `Acquire` or `Relaxed`
+    /// and must be equivalent to or weaker than the success ordering.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rcu_cell::RcuCell;
+    ///
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::Ordering::SeqCst;
+    ///
+    /// let a = RcuCell::new(1234);
+    ///
+    /// // `&T` coerces to `*const T`, so `current` can be a plain reference such
+    /// // as `&self`: no `Arc` handle (and no `Arc::new_cyclic`) is needed just
+    /// // to name the value to compare against
+    /// let curr = a.read().unwrap();
+    /// let old = a.compare_exchange_raw(&*curr, None, SeqCst, SeqCst);
+    /// assert_eq!(old.unwrap().map(|v| *v), Some(1234));
+    ///
+    /// // the cell is empty now, so the comparison fails and `new` is handed back
+    /// let res = a.compare_exchange_raw(&*curr, Some(Arc::new(5678)), SeqCst, SeqCst);
+    /// assert!(matches!(res, Err(Some(v)) if *v == 5678));
+    /// ```
+    pub fn compare_exchange_raw(
+        &self,
+        current: *const T,
+        new: Option<Arc<T>>,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<Option<Arc<T>>, Option<Arc<T>>> {
+        self.compare_exchange_inner(NonNull::new(current as *mut T), new, success, failure)
+    }
+
+    fn compare_exchange_inner(
+        &self,
+        current: Option<NonNull<T>>,
+        new: Option<Arc<T>>,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<Option<Arc<T>>, Option<Arc<T>>> {
+        // The caller hands its ref over before the pointer is published: once
+        // the link holds it, a concurrent writer may swap it out and drop it,
+        // and that is fine because the cell owns that ref.
         let new_ptr = new.map(|data| {
             let ptr = Arc::as_ptr(&data);
             self.link.check_meta(ptr);
-            unsafe { NonNull::new_unchecked(Arc::into_raw(data) as *mut T) }
+            arc_into_ptr(data)
         });
-        // a reference to an Arc is never null, so the address is a valid non-null pointer
-        let current = current.map(|data| NonNull::from(&**data));
 
-        // Safety: `new_ptr` was built by `Arc::into_raw` and is owned by the
-        // cell (or dropped below on failure), and `current` is only compared as
-        // an address, never dereferenced.
+        // Safety: `current` is only compared as an address, never dereferenced,
+        // and `new_ptr` was built by `Arc::into_raw` and is owned by the cell
+        // (or handed back below on failure).
         match unsafe {
             self.link
                 .compare_exchange(current, new_ptr, success, failure)
         } {
+            // the cell now holds the ref that came with `new`; return the old
+            // value so the caller drops it
             Ok(old) => Ok(ptr_to_arc(old)),
-            Err(_) => {
-                // the exchange failed, so the cell never took the ref we made
-                // with `Arc::into_raw`; hand the caller's `new` back unwrapped
-                Err(new_ptr.map(|ptr| unsafe { Arc::from_raw(ptr.as_ptr()) }))
-            }
+            // the exchange failed, so the cell never took the ref that came
+            // with `new`; hand it back to the caller
+            Err(_) => Err(ptr_to_arc(new_ptr)),
         }
     }
 

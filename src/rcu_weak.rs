@@ -45,10 +45,10 @@ fn is_dangling<T: ?Sized>(ptr: *const T) -> bool {
 ///   decides it. Until then
 ///   `upgrade` returns `None`, while `read`, `take` and `into_weak` panic since
 ///   they must return a dangling `Weak` and have no metadata to build it with.
-///   `write` and `compare_exchange` set the metadata from their `new` value
-///   first, so they only panic when that value is dangling and no metadata was
-///   set yet; they then have to return a dangling `Weak`, as the old value or
-///   as the failed `new`.
+///   `write`, `compare_exchange` and `compare_exchange_raw` set the metadata
+///   from their `new` value first, so they only panic when that value is
+///   dangling and no metadata was set yet; they then have to return a dangling
+///   `Weak`, as the old value or as the failed `new`.
 /// - By default later writes need the same pointer metadata (the slice length or
 ///   the `dyn Trait` vtable) as the first value, otherwise the write panics.
 ///   It is never undefined behavior, but the vtable address of a type is not
@@ -239,10 +239,69 @@ impl<T: ?Sized> RcuWeak<T> {
         success: Ordering,
         failure: Ordering,
     ) -> Result<Weak<T>, Weak<T>> {
+        self.compare_exchange_raw(Weak::as_ptr(current), new, success, failure)
+    }
+
+    /// Stores `new` into the RcuWeak if the cell currently holds the value at
+    /// address `current`, compared by the address of the target. An empty cell
+    /// and a dangling weak (`Weak::new()`, or the `Weak` returned by
+    /// [`read`](Self::read) for an empty cell that has metadata) are considered
+    /// the same, so a dangling or null `current` matches an empty cell, and a
+    /// dangling `new` clears it.
+    ///
+    /// `current` may be passed as a plain `&T` (e.g. `&self`), which coerces to
+    /// `*const T`, so comparing a live value does not need a `Weak` handle.
+    ///
+    /// `new` is taken by value, so the caller's weak ref is moved into the cell
+    /// without a refcount change.
+    ///
+    /// On success the previous value is returned as an owned `Weak`, a dangling
+    /// weak if the cell was empty.
+    ///
+    /// On failure the cell is left untouched and `new` is returned back, so the
+    /// caller can reuse it for another attempt.
+    ///
+    /// This method takes two `Ordering` arguments to describe the memory
+    /// ordering of this operation. `success` describes the required ordering for the
+    /// read-modify-write operation that takes place if the comparison with `current` succeeds.
+    /// `failure` describes the required ordering for the load operation that takes place when
+    /// the comparison fails. Using `Acquire` as success ordering makes the store part
+    /// of this operation `Relaxed`, and using `Release` makes the successful load
+    /// `Relaxed`. The failure ordering can only be `SeqCst`, `Acquire` or `Relaxed`
+    /// and must be equivalent to or weaker than the success ordering.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rcu_cell::RcuWeak;
+    /// use std::sync::{Arc, Weak};
+    /// use std::sync::atomic::Ordering::SeqCst;
+    ///
+    /// let a = Arc::new(1234);
+    /// let w = RcuWeak::from(Arc::downgrade(&a));
+    ///
+    /// // `&T` coerces to `*const T`, so `current` can be a plain reference such
+    /// // as `&self`: no `Weak` handle (and no `Arc::new_cyclic`) is needed just
+    /// // to name the value to compare against
+    /// let old = w.compare_exchange_raw(&*a, Weak::new(), SeqCst, SeqCst);
+    /// assert_eq!(old.unwrap().upgrade().as_deref(), Some(&1234));
+    ///
+    /// // the cell is empty now, so the comparison fails and `new` is handed back
+    /// let res = w.compare_exchange_raw(&*a, Arc::downgrade(&a), SeqCst, SeqCst);
+    /// assert!(res.is_err());
+    /// assert_eq!(w.upgrade(), None);
+    /// ```
+    pub fn compare_exchange_raw(
+        &self,
+        current: *const T,
+        new: Weak<T>,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<Weak<T>, Weak<T>> {
         // an empty cell and a dangling weak are the same, both are stored as an empty link
-        let current_ptr = {
-            let ptr = Weak::as_ptr(current);
-            (!is_dangling(ptr)).then(|| unsafe { NonNull::new_unchecked(ptr as *mut T) })
+        let current_ptr = match NonNull::new(current as *mut T) {
+            Some(ptr) if !is_dangling(ptr.as_ptr()) => Some(ptr),
+            _ => None,
         };
 
         // a dangling `new` clears the cell, so it is stored as an empty link.

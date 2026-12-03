@@ -241,6 +241,36 @@ mod test {
     }
 
     #[test]
+    fn cas_raw_test() {
+        use Ordering::SeqCst;
+
+        let a = RcuCell::new(1234);
+
+        let curr = a.read().unwrap();
+        let res1 = a
+            .compare_exchange_raw(&*curr, None, SeqCst, SeqCst)
+            .unwrap();
+        // the old value comes back owned, equal to the caller's current
+        assert_eq!(res1.as_deref(), Some(curr.as_ref()));
+        assert!(a.is_none());
+
+        // the old pointer is stale now, and a failed exchange hands the
+        // caller's `new` back, not the cell's value
+        let other = Arc::new(5678);
+        let err = a
+            .compare_exchange_raw(&*curr, Some(other.clone()), SeqCst, SeqCst)
+            .unwrap_err()
+            .unwrap();
+        assert!(Arc::ptr_eq(&err, &other));
+
+        // a null pointer matches an empty cell
+        let res = a.compare_exchange_raw(core::ptr::null(), Some(Arc::new(5678)), SeqCst, SeqCst);
+        assert!(res.is_ok());
+        assert!(res.unwrap().is_none());
+        assert_eq!(a.read().map(|v| *v), Some(5678));
+    }
+
+    #[test]
     fn cas_weak_test() {
         use alloc::sync::Weak;
         use Ordering::SeqCst;
@@ -306,6 +336,43 @@ mod test {
         let cur = w.read();
         assert!(w.compare_exchange(&cur, new2, SeqCst, SeqCst).is_ok());
         assert_eq!(w.upgrade().map(|v| *v), Some(42));
+    }
+
+    #[test]
+    fn cas_weak_raw_test() {
+        use alloc::sync::Weak;
+        use Ordering::SeqCst;
+
+        let a = Arc::new(1234);
+        let b = Arc::new(5678);
+        let w = RcuWeak::from(Arc::downgrade(&a));
+
+        let curr = w.read();
+        let new = Arc::downgrade(&b);
+        // the old weak comes back owned and still points at the old value
+        let old = w
+            .compare_exchange_raw(curr.as_ptr(), new.clone(), SeqCst, SeqCst)
+            .ok()
+            .unwrap();
+        assert!(Weak::ptr_eq(&old, &curr));
+        assert!(Arc::ptr_eq(&w.upgrade().unwrap(), &b));
+
+        // the old pointer is stale now, and the failed `new` is handed back
+        let err = w
+            .compare_exchange_raw(curr.as_ptr(), new.clone(), SeqCst, SeqCst)
+            .err()
+            .unwrap();
+        assert!(Weak::ptr_eq(&err, &new));
+
+        // an empty cell matches a dangling weak
+        assert!(w.take().upgrade().is_some());
+        let dangling: Weak<i32> = Weak::new();
+        let old = w
+            .compare_exchange_raw(dangling.as_ptr(), dangling.clone(), SeqCst, SeqCst)
+            .ok()
+            .unwrap();
+        assert!(Weak::ptr_eq(&old, &dangling));
+        assert!(w.upgrade().is_none());
     }
 
     #[test]
